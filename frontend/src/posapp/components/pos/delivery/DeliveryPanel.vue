@@ -65,6 +65,16 @@
 					auto-select-first
 				/>
 				<v-text-field
+					v-model="address.city"
+					:label="__('City')"
+					:placeholder="__('e.g. Isa Town')"
+					density="compact"
+					variant="outlined"
+					hide-details
+					autocomplete="off"
+					class="dm-address__city pos-themed-input"
+				/>
+				<v-text-field
 					v-for="field in numberFields"
 					:key="field.name"
 					:model-value="address[field.name]"
@@ -78,31 +88,16 @@
 					@update:model-value="setNumber(field.name, $event)"
 					@keypress="onlyDigits"
 				/>
-				<v-text-field
-					v-model="address.address_title"
-					:label="__('Address name')"
-					:placeholder="__('e.g. Home, Office')"
-					density="compact"
-					variant="outlined"
-					hide-details
-					autocomplete="off"
-					class="dm-address__title pos-themed-input"
-				/>
+			</div>
+			<div v-if="geo.text" class="dm-geo" :class="'dm-geo--' + geo.kind">
+				<v-progress-circular v-if="geo.kind === 'busy'" indeterminate size="12" width="2" />
+				<v-icon v-else size="14">{{ geo.kind === "ok" ? "mdi-map-marker-check-outline" : "mdi-map-marker-alert-outline" }}</v-icon>
+				{{ geo.text }}
 			</div>
 		</section>
 
-		<!-- Step 2: delivery time slot (goods) -->
-		<section v-if="profile.has_non_ac" class="dm-step">
-			<div class="dm-step__label">
-				<span class="dm-step__num" :class="{ 'dm-step__num--done': !!deliveryTime }">
-					<v-icon v-if="deliveryTime" size="14">mdi-check</v-icon>
-					<template v-else>2</template>
-				</span>
-				<span>{{ __("Delivery day and time") }}</span>
-				<span v-if="deliveryTime" class="dm-step__chosen">
-					{{ longDate(deliveryDate) }} · {{ timeLabel(deliveryTime) }}
-				</span>
-			</div>
+		<!-- The customer's pin (cars plan their route from it), the cars' routes of the day, the stores -->
+		<section class="dm-step">
 			<div class="dm-days" role="listbox" :aria-label="__('Delivery day')">
 				<button
 					v-for="day in days"
@@ -117,35 +112,54 @@
 					<span class="dm-day__date">{{ day.label }}</span>
 				</button>
 			</div>
-			<div v-if="!address.area" class="dm-empty">
+			<div ref="mapEl" class="dm-map-box"></div>
+		</section>
+
+		<!-- Step 3: delivery time (goods): the best times of the cars for this place -->
+		<section v-if="profile.has_non_ac" class="dm-step">
+			<div class="dm-step__label">
+				<span class="dm-step__num" :class="{ 'dm-step__num--done': !!chosen }">
+					<v-icon v-if="chosen" size="14">mdi-check</v-icon>
+					<template v-else>2</template>
+				</span>
+				<span>{{ __("Delivery day and time") }}</span>
+				<span v-if="chosen" class="dm-step__chosen">
+					{{ longDate(deliveryDate) }} · {{ chosen.window }}
+				</span>
+			</div>
+			<div v-if="!hasPin" class="dm-empty">
 				<v-icon size="18">mdi-map-marker-question-outline</v-icon>
-				{{ __("Choose the area to see the free delivery times.") }}
+				{{ __("Put the customer's location on the map to see the delivery times.") }}
 			</div>
 			<div v-else-if="slotsLoading" class="dm-empty">
 				<v-progress-circular indeterminate size="16" width="2" />
-				{{ __("Loading delivery times...") }}
+				{{ __("Finding the best times...") }}
+			</div>
+			<div v-else-if="slotsError" class="dm-empty dm-empty--error">
+				<v-icon size="18">mdi-alert-circle-outline</v-icon>
+				{{ slotsError }}
 			</div>
 			<div v-else-if="!slots.length" class="dm-empty">
 				<v-icon size="18">mdi-calendar-remove-outline</v-icon>
-				{{ __("No delivery to {0} on this day. Pick another day.", [address.area]) }}
+				{{ slotsReason || __("No car can come on this day. Pick another day.") }}
 			</div>
 			<div v-else class="dm-slots" role="listbox" :aria-label="__('Delivery time')">
 				<button
-					v-for="slot in slots"
-					:key="slot.delivery_time"
+					v-for="(slot, index) in slots"
+					:key="slot.car + slot.arrive + (slot.load_at || '')"
 					type="button"
 					class="dm-slot"
-					:class="{
-						'dm-slot--active': slot.delivery_time === deliveryTime,
-						'dm-slot--off': !slot.available,
-						'dm-slot--low': slot.available && slot.remaining === 1,
-					}"
-					:disabled="!slot.available"
-					:aria-selected="slot.delivery_time === deliveryTime"
-					@click="deliveryTime = slot.delivery_time"
+					:class="{ 'dm-slot--active': isChosen(slot) }"
+					:aria-selected="isChosen(slot)"
+					@click="chosen = slot"
 				>
-					<span class="dm-slot__time">{{ timeLabel(slot.delivery_time) }}</span>
-					<span class="dm-slot__note">{{ slotNote(slot) }}</span>
+					<span class="dm-slot__time">{{ slot.window }}</span>
+					<span class="dm-slot__note">
+						<span class="dm-slot__dot" :style="{ background: slot.color || '#2e6f8e' }"></span>
+						{{ slot.car_name }}<template v-if="index === 0"> · {{ __("Best") }}</template>
+					</span>
+					<span v-if="slot.load_at_name" class="dm-slot__load">{{ __("loads at {0}", [slot.load_at_name]) }}</span>
+					<span class="dm-slot__cost" :title="__('Extra driving for the car')">{{ driveCost(slot) }}</span>
 				</button>
 			</div>
 		</section>
@@ -190,19 +204,20 @@
 
 		<div v-if="items.length && !profile.has_ac && !profile.has_non_ac && !loading" class="dm-empty">
 			<v-icon size="18">mdi-information-outline</v-icon>
-			{{ __("These items need no delivery slot. Only the address is needed.") }}
+			{{ __("These items need no delivery time. Only the address is needed.") }}
 		</div>
 	</v-card>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import _ from "lodash";
 import { dmCall, digitsOnly } from "../../../utils/deliveryManagement";
 import { useDeliveryStore } from "../../../stores/deliveryStore";
 
 declare const __: (_text: string, _args?: any[]) => string;
 declare const frappe: any;
+declare const $: any;
 
 const props = defineProps({
 	customer: { type: String, default: "" },
@@ -222,24 +237,56 @@ const REASONS: Record<string, string> = {
 };
 
 const numberFields = [
-	{ name: "block_no", label: __("Block No") },
 	{ name: "road_no", label: __("Road No") },
+	{ name: "block_no", label: __("Block No") },
 	{ name: "building_no", label: __("Building No") },
 ] as const;
 
 const areas = ref<string[]>([]);
 const windowDays = ref(14);
-const address = reactive({ area: null as string | null, address_title: "", block_no: "", road_no: "", building_no: "" });
+const address = reactive({ area: null as string | null, city: "", block_no: "", road_no: "", building_no: "" });
+// The stores drawn on the map (the map's bar hides or shows each one).
+const stores = ref<any[]>([]);
+// The address search that pins the map from City + Road No.
+const geo = reactive({ kind: "", text: "" });
+let geoSeq = 0;
+let filling = false; // the customer's saved address is being filled in: it has its own pin
+// The customer's pin (required: the cars plan their route from it).
+const pin = reactive({ lat: null as number | null, lng: null as number | null });
+const hasPin = computed(() => !!(pin.lat && pin.lng));
+const mapEl = ref<HTMLElement | null>(null);
+let dayMap: any = null;
 const prefilled = ref(false);
 let loadedCustomer: string | null = null;
 
 const profile = ref({ has_ac: false, has_non_ac: false, ac_units: 0 });
 const loading = ref(false);
-const slots = ref<any[]>([]);
+const slots = ref<any[]>([]); // suggested times (car routes)
 const slotsLoading = ref(false);
+const slotsError = ref("");
+const slotsReason = ref("");
 const acDays = ref<any[]>([]);
 const deliveryDate = ref<string>(frappe.datetime.now_date());
-const deliveryTime = ref<string | null>(null);
+const chosen = ref<any | null>(null);
+
+/** The driver's extra driving for this time (what it costs the car), e.g. "+12 min drive". */
+function driveCost(slot: any) {
+	const m = Math.round(Number(slot.added_minutes) || 0);
+	return m > 0 ? __("+{0} min drive", [m]) : __("on the way");
+}
+
+function isChosen(slot: any) {
+	return !!chosen.value && chosen.value.car === slot.car && chosen.value.arrive === slot.arrive
+		&& chosen.value.load_at === slot.load_at;
+}
+
+function setPin(lat: number | null, lng: number | null, fly = false) {
+	pin.lat = lat;
+	pin.lng = lng;
+	if (!dayMap) return; // the map puts the pin when it is ready (mountMap)
+	if (lat && lng) dayMap.set_pin(lat, lng, false, fly);
+	else dayMap.clear_pin();
+}
 const acDate = ref<string | null>(null);
 
 // ---------------------------------------------------------------- address
@@ -263,11 +310,14 @@ async function loadCustomerAddress(customer: string) {
 		const found: any = (await dmCall("get_customer_delivery_address", { customer })) || {};
 		if (customer !== props.customer) return; // another customer was chosen meanwhile
 		address.area = found.area || null;
-		address.address_title = found.address_title || "";
+		filling = true;
+		address.city = found.city || "";
 		address.block_no = digitsOnly(found.block_no);
 		address.road_no = digitsOnly(found.road_no);
 		address.building_no = digitsOnly(found.building_no);
+		setPin(found.latitude || null, found.longitude || null, true);
 		prefilled.value = !!(found.area || found.block_no);
+		setTimeout(() => (filling = false));
 	} catch (error) {
 		console.warn("delivery_management: customer address not loaded", error);
 	}
@@ -293,20 +343,25 @@ const missing = computed(() => {
 	if (!props.items.length) return [];
 	const list: string[] = [];
 	if (!addressComplete.value) list.push(__("address"));
-	if (profile.value.has_non_ac && !(deliveryDate.value && deliveryTime.value))
+	if (!hasPin.value) list.push(__("location"));
+	if (profile.value.has_non_ac && !(deliveryDate.value && chosen.value))
 		list.push(__("delivery time"));
 	if (profile.value.has_ac && !acDate.value) list.push(__("AC installation day"));
 	return list;
 });
 
 const payload = computed(() => ({
-	address_title: (address.address_title || "").trim(),
+	city: (address.city || "").trim(),
 	area: address.area,
 	block_no: address.block_no,
 	road_no: address.road_no,
 	building_no: address.building_no,
-	delivery_date: profile.value.has_non_ac ? deliveryDate.value : null,
-	delivery_time: profile.value.has_non_ac ? deliveryTime.value : null,
+	latitude: pin.lat,
+	longitude: pin.lng,
+	delivery_date: profile.value.has_non_ac && chosen.value ? deliveryDate.value : null,
+	delivery_time: profile.value.has_non_ac && chosen.value ? chosen.value.arrive : null,
+	car: profile.value.has_non_ac && chosen.value ? chosen.value.car : null,
+	load_at: profile.value.has_non_ac && chosen.value ? chosen.value.load_at || null : null,
 	ac_date: profile.value.has_ac ? acDate.value : null,
 	missing: missing.value,
 	valid: !loading.value && props.items.length > 0 && missing.value.length === 0,
@@ -338,24 +393,37 @@ async function loadProfile() {
 }
 const loadProfileSoon = _.debounce(loadProfile, 300);
 
+let slotsSeq = 0;
 async function loadSlots() {
-	if (!profile.value.has_non_ac || !address.area || !deliveryDate.value) {
+	slotsError.value = "";
+	if (!profile.value.has_non_ac || !hasPin.value || !deliveryDate.value) {
 		slots.value = [];
+		chosen.value = null;
 		return;
 	}
-	const area = address.area;
-	const date = deliveryDate.value;
+	const mine = ++slotsSeq;
+	const items = props.items
+		.filter((i: any) => i?.item_code)
+		.map((i: any) => ({ item_code: i.item_code, qty: i.qty, conversion_factor: i.conversion_factor || 1 }));
 	slotsLoading.value = true;
 	try {
-		const result = (await dmCall("get_delivery_slots", { area, date })) || [];
-		if (area !== address.area || date !== deliveryDate.value) return; // changed meanwhile
-		slots.value = result;
-		const chosen = result.find((s: any) => s.delivery_time === deliveryTime.value);
-		if (!chosen || !chosen.available) deliveryTime.value = null;
+		const result: any = await dmCall("suggest_delivery", {
+			date: deliveryDate.value, latitude: pin.lat, longitude: pin.lng, items,
+		});
+		if (mine !== slotsSeq) return; // changed meanwhile
+		slots.value = result?.options || [];
+		slotsReason.value = result?.reason || "";
+		if (!slots.value.some(isChosen)) chosen.value = null;
+	} catch (error: any) {
+		if (mine !== slotsSeq) return;
+		slots.value = [];
+		chosen.value = null;
+		slotsError.value = __("No time could be suggested now. Try again in a minute.");
 	} finally {
-		slotsLoading.value = false;
+		if (mine === slotsSeq) slotsLoading.value = false;
 	}
 }
+const loadSlotsSoon = _.debounce(loadSlots, 250);
 
 async function loadAcDays() {
 	if (!profile.value.has_ac) {
@@ -374,21 +442,21 @@ watch(
 	(length) => {
 		// Cart emptied = a new sale: forget the previous schedule.
 		if (!length) {
-			deliveryTime.value = null;
+			chosen.value = null;
 			acDate.value = null;
 			deliveryDate.value = frappe.datetime.now_date();
 		}
 	},
 );
 watch(
-	() => address.area,
+	() => [pin.lat, pin.lng],
 	() => {
-		deliveryTime.value = null;
-		void loadSlots();
+		chosen.value = null;
+		loadSlotsSoon();
 	},
 );
 watch(deliveryDate, () => {
-	deliveryTime.value = null;
+	chosen.value = null;
 	void loadSlots();
 });
 watch(
@@ -396,8 +464,10 @@ watch(
 	(customer) => {
 		prefilled.value = false;
 		if (customer !== loadedCustomer) {
+			setPin(null, null);
 			address.area = null;
-			address.address_title = "";
+			address.city = "";
+			geo.kind = geo.text = "";
 			address.block_no = "";
 			address.road_no = "";
 			address.building_no = "";
@@ -439,10 +509,6 @@ function timeLabel(time: string | null) {
 function reasonText(reasons: string[] = []) {
 	return REASONS[reasons[reasons.length - 1] || ""] || __("Unavailable");
 }
-function slotNote(slot: any) {
-	if (!slot.available) return reasonText(slot.reasons);
-	return slot.remaining === 1 ? __("Last car") : __("{0} cars free", [slot.remaining]);
-}
 function acNote(day: any) {
 	if (!day.available) return reasonText(day.reasons);
 	return __("{0} free", [day.remaining]);
@@ -452,11 +518,102 @@ onMounted(async () => {
 	try {
 		const setup: any = await dmCall("get_delivery_setup");
 		areas.value = setup?.areas || [];
+		stores.value = (setup?.stores || []).filter((s: any) => s.lat && s.lng);
 		windowDays.value = Math.min(setup?.booking_window_days || 14, 30);
 	} catch (error) {
 		console.warn("delivery_management: setup not loaded", error);
 	}
 	void loadProfile();
+	mountMap();
+});
+
+// The shared car routes map of delivery_management (car_routes.bundle.js, loaded in the desk).
+function mountMap() {
+	const routes = (window as any).dm_routes;
+	if (!mapEl.value) return;
+	if (!routes) {
+		mapEl.value.innerHTML = `<div class="dm-empty">${__("The map is not available. Reload the page.")}</div>`;
+		return;
+	}
+	dayMap = new routes.DayMap(mapEl.value, {
+		height: 460, // big enough to read the routes all day
+		pin: true,
+		places: false, // the stores come with the POS setup (a cashier may not read the Car Routes)
+		on_pin: (lat: number, lng: number) => {
+			pin.lat = lat;
+			pin.lng = lng;
+		},
+	});
+	dayMap.ready.then(() => {
+		if (pin.lat && pin.lng) dayMap.set_pin(pin.lat, pin.lng, false, true);
+		dayMap.show_places({ stores: stores.value });
+		void loadRoutes();
+	}).catch(() => {});
+}
+
+// ---------------------------------------------------------------- the cars' routes of the day
+// The shared map (car_routes.bundle.js) draws them, with the same bar as every map of the app:
+// each store and each car can be hidden, and the lines drawn straight or along the roads.
+
+let routeSeq = 0;
+
+async function loadRoutes() {
+	if (!dayMap) return;
+	const date = deliveryDate.value;
+	if (!date) return;
+	const seq = ++routeSeq;
+	try {
+		const data: any = await dmCall("get_day_routes", { date });
+		if (seq !== routeSeq || !dayMap) return;
+		dayMap.road_loader = () => dmCall("get_day_road_lines", { date });
+		dayMap.show_day(data || {});
+	} catch (error) {
+		console.warn("delivery_management: routes not loaded", error);
+	}
+}
+
+watch(deliveryDate, () => void loadRoutes());
+// After an order (its stop is on the map now) and after a failed one (someone else took the time).
+watch(() => [deliveryStore.placedToken, deliveryStore.refreshToken], () => void loadRoutes());
+
+// ---------------------------------------------------------------- City + Road No -> pin
+
+const findAddressSoon = _.debounce(findAddress, 700);
+
+async function findAddress() {
+	const city = (address.city || "").trim();
+	const road = address.road_no;
+	if (city.length < 2 || !road) return;
+	const seq = ++geoSeq;
+	geo.kind = "busy";
+	geo.text = __("Finding the address on the map...");
+	try {
+		const found: any[] = (await dmCall("find_address", { city, road_no: road, block_no: address.block_no })) || [];
+		if (seq !== geoSeq) return; // the cashier typed again meanwhile
+		if (!found.length) {
+			geo.kind = "warn";
+			geo.text = __("Not found on the map. Click the map to put the pin.");
+			return;
+		}
+		setPin(found[0].lat, found[0].lng, true);
+		geo.kind = "ok";
+		geo.text = __("Pinned from the address. Drag the pin to the exact building.");
+	} catch (error) {
+		if (seq !== geoSeq) return;
+		geo.kind = "warn";
+		geo.text = __("The address search is not answering. Click the map to put the pin.");
+	}
+}
+
+watch(
+	() => [address.city, address.road_no, address.block_no],
+	() => {
+		if (!filling) findAddressSoon();
+	},
+);
+
+onBeforeUnmount(() => {
+	if (dayMap && dayMap.map) dayMap.map.remove();
 });
 </script>
 
@@ -527,7 +684,7 @@ onMounted(async () => {
 }
 .dm-address {
 	display: grid;
-	grid-template-columns: minmax(160px, 2fr) repeat(3, minmax(90px, 1fr)) minmax(140px, 1.5fr);
+	grid-template-columns: minmax(160px, 2fr) minmax(140px, 1.5fr) repeat(3, minmax(90px, 1fr));
 	gap: 8px;
 }
 @media (max-width: 1100px) {
@@ -535,9 +692,23 @@ onMounted(async () => {
 		grid-template-columns: repeat(3, minmax(0, 1fr));
 	}
 	.dm-address__area,
-	.dm-address__title {
+	.dm-address__city {
 		grid-column: span 3;
 	}
+}
+.dm-geo {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	margin-top: 6px;
+	font-size: 12px;
+	color: var(--pos-text-muted, var(--pos-text-secondary));
+}
+.dm-geo--ok {
+	color: var(--pos-success, #15803d);
+}
+.dm-geo--warn {
+	color: var(--pos-warning, #b45309);
 }
 .dm-days {
 	display: flex;
@@ -649,6 +820,30 @@ onMounted(async () => {
 	font-weight: 500;
 }
 .dm-slot--off .dm-slot__note {
+	color: var(--pos-error, #c62828);
+}
+.dm-map-box {
+	margin-top: 4px;
+}
+.dm-slot__cost {
+	font-size: 11px;
+	color: var(--pos-text-muted, var(--pos-text-secondary));
+}
+.dm-slot__dot {
+	display: inline-block;
+	width: 9px;
+	height: 9px;
+	border-radius: 50%;
+	margin-right: 4px;
+}
+.dm-slot__load {
+	font-size: 11px;
+	color: var(--pos-text-secondary);
+}
+.dm-slot--active .dm-slot__load {
+	color: rgba(255, 255, 255, 0.85);
+}
+.dm-empty--error {
 	color: var(--pos-error, #c62828);
 }
 .dm-empty {

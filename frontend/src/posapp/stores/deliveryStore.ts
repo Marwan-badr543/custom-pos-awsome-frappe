@@ -7,13 +7,17 @@ import { ref } from "vue";
 import { dmCall, isDeliveryManagementEnabled } from "../utils/deliveryManagement";
 
 export type DeliveryPayload = {
-	address_title?: string;
+	city?: string;
 	area?: string | null;
 	block_no?: string;
 	road_no?: string;
 	building_no?: string;
 	delivery_date?: string | null;
 	delivery_time?: string | null;
+	latitude?: number | null;
+	longitude?: number | null;
+	car?: string | null;
+	load_at?: string | null;
 	ac_date?: string | null;
 	valid?: boolean;
 	missing?: string[];
@@ -39,6 +43,8 @@ export const useDeliveryStore = defineStore("delivery", () => {
 	});
 	/** Bumped to ask the schedule panel to reload slots (e.g. after a failed submit). */
 	const refreshToken = ref(0);
+	// Bumped after every order placed: the delivery map draws the routes again (the new order in them).
+	const placedToken = ref(0);
 	/** Delivery kind (AC / other) and "has delivery charge" of each item seen. */
 	const rules = ref<Record<string, ItemRule>>({});
 	const deliveryChargeItem = ref<string | null>(null);
@@ -53,6 +59,7 @@ export const useDeliveryStore = defineStore("delivery", () => {
 
 	function clearDelivery() {
 		delivery.value = {};
+		placedToken.value += 1;
 	}
 
 	function requestRefresh() {
@@ -156,6 +163,7 @@ export const useDeliveryStore = defineStore("delivery", () => {
 		delivery,
 		availability,
 		refreshToken,
+		placedToken,
 		saving,
 		setDelivery,
 		clearDelivery,
