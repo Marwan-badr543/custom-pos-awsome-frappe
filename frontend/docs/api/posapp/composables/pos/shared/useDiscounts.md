@@ -12,7 +12,7 @@
 
 > **useDiscounts**(): `object`
 
-Defined in: [posapp/composables/pos/shared/useDiscounts.ts:21](https://github.com/Marwan-badr543/custom-pos-awsome-frappe/blob/868f8e3a5989b7898f5351a7c8d52e4d1a83d735/frontend/src/posapp/composables/pos/shared/useDiscounts.ts#L21)
+Defined in: [posapp/composables/pos/shared/useDiscounts.ts:21](https://github.com/Marwan-badr543/custom-pos-awsome-frappe/blob/9e7514cb056fe01f3e32a44f6e8d7e2bc86c3719/frontend/src/posapp/composables/pos/shared/useDiscounts.ts#L21)
 
 #### Returns
 
