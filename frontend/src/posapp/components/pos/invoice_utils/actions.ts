@@ -9,6 +9,7 @@ import { ensureInvoiceClientRequestId } from "../../../../offline/idempotency";
 import {
 	defaultInvoiceType,
 	dmCall,
+	dmOrdersEnabled,
 	isDmOrder,
 } from "../../../utils/deliveryManagement";
 import { useDeliveryStore } from "../../../stores/deliveryStore";
@@ -206,6 +207,14 @@ export async function save_and_clear_invoice(context: any) {
 	) {
 		return save_delivery_order_unpaid(context);
 	}
+	if (
+		context.invoiceType === "Invoice" &&
+		dmOrdersEnabled(context.pos_profile) &&
+		!context.invoice_doc?.is_return &&
+		context.items?.length
+	) {
+		return save_branch_invoice_unpaid(context);
+	}
 	const { clearInvoice } = getItemAdditionApi();
 	let old_invoice = null;
 	const doc = get_invoice_doc(context);
@@ -306,6 +315,58 @@ async function save_delivery_order_unpaid(context: any) {
 		// A slot may have just been taken: show the current availability.
 		delivery.requestRefresh();
 		return fail(__("The order was not saved"), error?.message || String(error));
+	} finally {
+		delivery.saving = false;
+	}
+}
+
+/**
+ * delivery_management: "Save & Clear" on an Invoice never leaves a draft (a draft moves no
+ * stock, so its goods still show as in stock). The invoice is submitted Unpaid: the goods
+ * leave the store and the customer owes it; no money comes into the drawer.
+ */
+async function save_branch_invoice_unpaid(context: any) {
+	const delivery = useDeliveryStore();
+	if (delivery.saving) return null;
+	const fail = (title: string, detail?: string) => {
+		context.toastStore.show({ title, detail, color: "error" });
+		return null;
+	};
+	if (isOffline()) {
+		return fail(__("An unpaid invoice needs an internet connection"));
+	}
+	if (!context.customer) {
+		return fail(__("Choose the customer first"));
+	}
+	if (!(await context.validate())) return null;
+	delivery.saving = true;
+	const codes = (context.items || []).map((item: any) => item.item_code);
+	try {
+		const draft = await context.update_invoice(get_invoice_doc(context));
+		if (!draft?.name) {
+			return fail(__("Error saving the current invoice"));
+		}
+		ensureInvoiceClientRequestId(draft);
+		const result: any = await dmCall(
+			"submit",
+			{ invoice: draft, data: {}, order_type: "Invoice", unpaid: 1 },
+			{ freeze: true, freeze_message: __("Saving invoice..."), timeoutMs: 120_000 },
+		);
+		context.toastStore.show({
+			title: __("Invoice {0} saved", [result?.name || ""]),
+			detail: __("It is unpaid: the customer owes it."),
+			color: "success",
+		});
+		frappe?.utils?.play_sound?.("submit");
+		context.uiStore?.setLastInvoice?.(result?.name);
+		delivery.stockChanged(codes, context.pos_profile?.name);
+		const { clearInvoice } = getItemAdditionApi();
+		clearInvoice(context);
+		context.eventBus?.emit?.("focus_item_search");
+		return result;
+	} catch (error: any) {
+		frappe?.utils?.play_sound?.("error");
+		return fail(__("The invoice was not saved"), error?.message || String(error));
 	} finally {
 		delivery.saving = false;
 	}
